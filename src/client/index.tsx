@@ -5,7 +5,8 @@
  * synchronization while adding:
  * 1. Shell dropdown selector (including `nu` registered by the host half).
  * 2. WezTerm-style clipboard shortcuts ported from `dsh-better-sidebar-terminal-plus`.
- * 3. Nerd Font fallbacks so Powerline/Starship prompts render cleanly.
+ * 3. Bundled Nerd Font symbol subset for Powerline/Starship prompts.
+ * 4. Graceful degradation if another plugin already holds the `terminal` extension slot.
  */
 import type { ReactNode } from 'react'
 import { NushellTerminalBody } from './body.tsx'
@@ -19,12 +20,20 @@ export const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'webTerminal
 const PLUGIN_ID = 'dsh-terminal-nushell'
 const STYLE_ID = 'dsh-terminal-nushell-styles'
 
-export function apply(ctx: ClientContext): void {
-  installStyles(ctx)
+function isTerminalExtensionConflict(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes('tab kind "terminal"') &&
+    error.message.includes('already registered')
+  )
+}
 
-  ctx.effect(
-    () =>
-      ctx.sidebarRightTabs.register({
+export function apply(ctx: ClientContext): void {
+  let registered = false
+
+  ctx.effect(() => {
+    try {
+      const dispose = ctx.sidebarRightTabs.register({
         id: PLUGIN_ID,
         kind: 'terminal',
         multiple: true,
@@ -38,9 +47,26 @@ export function apply(ctx: ClientContext): void {
             description: () => '打开一个新的 shell',
           },
         ],
-      }),
-    'terminal-nushell: tab type',
-  )
+      })
+      registered = true
+      return dispose
+    } catch (error) {
+      if (isTerminalExtensionConflict(error)) {
+        // Another plugin (e.g. dsh-better-sidebar or terminal-plus) already owns
+        // the `terminal` extension slot. Keep the host Nushell discovery active
+        // without failing client plugin synchronization.
+        console.warn(
+          '[dsh-terminal-nushell] Skipping client terminal takeover because another extension already owns kind "terminal".',
+        )
+        return
+      }
+      throw error
+    }
+  }, 'terminal-nushell: tab type')
+
+  if (!registered) return
+
+  installStyles(ctx)
 
   const viewOf = (sessionId: string, key: string): TerminalView => {
     const navigation = ctx.sidebarRight.tabDomain

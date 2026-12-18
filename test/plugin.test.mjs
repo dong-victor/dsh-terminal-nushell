@@ -187,3 +187,70 @@ test('client bundle registers with exact package name and wires guide/body/title
   assert.equal(typeof guideInjected.loadShells, 'function')
   assert.equal(typeof guideInjected.selectShell, 'function')
 })
+
+test('client apply degrades gracefully when another extension already owns terminal kind', () => {
+  const clientJs = readFileSync(join(ROOT, 'lib', 'client.js'), 'utf8')
+  let registered
+  const fn = new Function('window', clientJs)
+  fn({ __ModuleLoader__: { load(entry) { registered = entry } } })
+
+  const reactShim = {
+    useEffect() {},
+    useLayoutEffect() {},
+    useRef: (v) => ({ current: v }),
+    useState: (v) => [v, () => {}],
+  }
+  const jsxShim = {
+    jsx: (type, props) => ({ type, props }),
+    jsxs: (type, props) => ({ type, props }),
+    Fragment: Symbol('Fragment'),
+  }
+  const exportsObj = registered.factory((id) => {
+    if (id === 'react') return reactShim
+    if (id === 'react/jsx-runtime') return jsxShim
+    if (id === 'react-dom') return { createPortal: (node) => node }
+    throw new Error(`Unexpected external require: ${id}`)
+  })
+
+  const registeredSlots = []
+  assert.doesNotThrow(() => {
+    exportsObj.apply({
+      effect(body) {
+        body()
+      },
+      on() {
+        return () => {}
+      },
+      theme: {
+        getTheme: () => ({ fontFamilies: { terminal: '' }, fontSizes: { terminal: 13 } }),
+      },
+      sidebarRightTabs: {
+        register() {
+          throw new Error('sidebarRight: tab kind "terminal" is already registered (extension)')
+        },
+      },
+      slots: {
+        inject(_name, body) {
+          body()
+          return () => {}
+        },
+        register(spec, component) {
+          registeredSlots.push({ spec, component })
+          return () => {}
+        },
+      },
+      sidebarRight: {
+        tabDomain: {
+          occurrence: () => ({ navigation: { getSnapshot: () => ({ address: 'addr-1' }) } }),
+        },
+      },
+      webTerminals: {
+        view: () => ({ id: 't1', state: { getSnapshot: () => ({}), subscribe: () => () => {} } }),
+        close() {},
+        launchShells: async () => ({ shells: [] }),
+        selectShell() {},
+      },
+    })
+  })
+  assert.equal(registeredSlots.length, 0)
+})
