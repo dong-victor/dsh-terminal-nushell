@@ -1,6 +1,6 @@
 {
   "name": "@dong-victor/dsh-terminal-nushell",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Standalone DSH plugin that exposes Nushell (nu) in the terminal shell selector and provides WezTerm-style clipboard shortcuts (Ctrl+C smart copy/SIGINT, Ctrl+Shift+C copy, Ctrl+V native paste) without depending on dsh-better-sidebar.",
   "type": "module",
   "license": "MIT",
