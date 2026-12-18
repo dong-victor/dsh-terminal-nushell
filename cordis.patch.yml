@@ -1,0 +1,9 @@
+# @dong-victor/dsh-terminal-nushell bundle patch.
+#
+# When installed via `dsh plugin --profile <name> add`, DSH merges this entry
+# into the profile bundle stack so both the host plugin (Nushell discovery)
+# and the client plugin (terminal clipboard shortcuts + shell dropdown) mount
+# automatically without depending on dsh-better-sidebar.
+- insert:
+    - id: terminal-nushell
+      name: '@dong-victor/dsh-terminal-nushell'

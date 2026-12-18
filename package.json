@@ -1,0 +1,65 @@
+{
+  "name": "@dong-victor/dsh-terminal-nushell",
+  "version": "0.1.0",
+  "description": "Standalone DSH plugin that exposes Nushell (nu) in the terminal shell selector and provides WezTerm-style clipboard shortcuts (Ctrl+C smart copy/SIGINT, Ctrl+Shift+C copy, Ctrl+V native paste) without depending on dsh-better-sidebar.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "nushell",
+    "nu",
+    "terminal",
+    "xterm",
+    "clipboard"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-api-terminal-controller",
+        "@deepseek-ai/dsh-client-ui-theme",
+        "@deepseek-ai/dsh-client-shortcuts"
+      ],
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "emit-css": "node scripts/emit-xterm-css.mjs",
+    "build": "npm run emit-css && tsc --noEmit && tsdown",
+    "test": "node --test test/*.test.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "@azurity/pure-nerd-font": "^3.0.5",
+    "@types/node": "^22.0.0",
+    "@types/react": "~18.3.1",
+    "@types/react-dom": "~18.3.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "tsdown": "^0.22.2",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,146 @@
+/**
+ * Client half of `@dong-victor/dsh-terminal-nushell`.
+ *
+ * Preserves native right-sidebar terminal styling, guide card layout, and theme
+ * synchronization while adding:
+ * 1. Shell dropdown selector (including `nu` registered by the host half).
+ * 2. WezTerm-style clipboard shortcuts ported from `dsh-better-sidebar-terminal-plus`.
+ * 3. Nerd Font fallbacks so Powerline/Starship prompts render cleanly.
+ */
+import type { ReactNode } from 'react'
+import { NushellTerminalBody } from './body.tsx'
+import { NushellTerminalGuide } from './guide.tsx'
+import { PANEL_CSS } from './styles.ts'
+import { XTERM_CSS } from './xterm-css.generated.ts'
+import type { ClientContext, TabInfo, TerminalView, TerminalViewState } from './types.ts'
+
+export const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'webTerminals', 'theme', 'shortcuts']
+
+const PLUGIN_ID = 'dsh-terminal-nushell'
+const STYLE_ID = 'dsh-terminal-nushell-styles'
+
+export function apply(ctx: ClientContext): void {
+  installStyles(ctx)
+
+  ctx.effect(
+    () =>
+      ctx.sidebarRightTabs.register({
+        id: PLUGIN_ID,
+        kind: 'terminal',
+        multiple: true,
+        priority: 'extension',
+        title: () => '终端',
+        guide: [
+          {
+            id: 'new',
+            order: 20,
+            title: () => '终端',
+            description: () => '打开一个新的 shell',
+          },
+        ],
+      }),
+    'terminal-nushell: tab type',
+  )
+
+  const viewOf = (sessionId: string, key: string): TerminalView => {
+    const navigation = ctx.sidebarRight.tabDomain
+      .occurrence(sessionId, { id: key })
+      .navigation.getSnapshot()
+    const params = navigation.params as { terminalId?: string; shellPath?: string } | undefined
+    return ctx.webTerminals.view(
+      sessionId,
+      key,
+      navigation.address,
+      params?.terminalId,
+      params?.shellPath,
+    )
+  }
+
+  const theme = {
+    getSnapshot: () => ctx.theme.getTheme(),
+    subscribe: (listener: () => void) => ctx.on('theme/change', listener),
+  }
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('sidebar.right.tab.guide.entry', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.right.tab.guide.entry',
+            key: PLUGIN_ID,
+            inject: (sessionId: string) => ({
+              ...(ctx.shortcuts !== undefined ? { hooks: { shortcuts: ctx.shortcuts.catalog } } : {}),
+              loadShells: (signal?: AbortSignal) => ctx.webTerminals.launchShells(sessionId, signal),
+              selectShell: (path: string) => {
+                ctx.webTerminals.selectShell(path)
+              },
+            }),
+          },
+          NushellTerminalGuide,
+        ),
+      ),
+    'terminal-nushell: guide',
+  )
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('sidebar.right.pane.tab', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.right.pane.tab',
+            key: PLUGIN_ID,
+            inject: (sessionId: string) => ({
+              view: (key: string) => viewOf(sessionId, key),
+              keyedHooks: { terminal: (key: string) => viewOf(sessionId, key).state },
+              hooks: { theme },
+            }),
+          },
+          NushellTerminalBody,
+        ),
+      ),
+    'terminal-nushell: body',
+  )
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('sidebar.right.pane.tab.title', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.right.pane.tab.title',
+            key: PLUGIN_ID,
+            inject: (sessionId: string) => ({
+              keyedHooks: { terminal: (key: string) => viewOf(sessionId, key).state },
+            }),
+          },
+          NushellTerminalTitle,
+        ),
+      ),
+    'terminal-nushell: title',
+  )
+}
+
+function NushellTerminalTitle({
+  useTabInfo,
+  useTerminal,
+}: {
+  useTabInfo: () => TabInfo
+  useTerminal: <T = TerminalViewState>(key: string, selector?: (state: TerminalViewState) => T) => T
+}): ReactNode {
+  const { tab } = useTabInfo()
+  const title = useTerminal<string | undefined>(tab.id, (state) => state?.info?.title ?? state?.title)
+  return <>{title ?? tab.title}</>
+}
+
+function installStyles(ctx: ClientContext): void {
+  ctx.effect(() => {
+    document.getElementById(STYLE_ID)?.remove()
+    const tag = document.createElement('style')
+    tag.id = STYLE_ID
+    tag.setAttribute('data-plugin', PLUGIN_ID)
+    tag.textContent = `${XTERM_CSS}\n${PANEL_CSS}`
+    document.head.appendChild(tag)
+    return () => {
+      document.getElementById(STYLE_ID)?.remove()
+    }
+  }, 'terminal-nushell: styles')
+}
