@@ -6,10 +6,9 @@
  * subscription for output frames so high-frequency ConPTY/Reedline paste
  * chunks never trigger per-chunk React re-renders or serial RAF stalls.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebglAddon } from '@xterm/addon-webgl'
 import { installClipboardPolicy } from './clipboard.ts'
 import { NERD_FONT_WOFF2_BASE64 } from './nerd-font.generated.ts'
 import type {
@@ -31,18 +30,12 @@ const BUNDLED_NERD_FONT = `"${BUNDLED_NERD_FONT_NAME}"`
  * dozens of missing system fonts on every redraw.
  */
 const NERD_FONT_UNICODE_RANGE = [
-  'U+E000-E00A',
-  'U+E0A0-E0D4',
+  'U+E0A0-E0D7',
   'U+E200-E2A9',
-  'U+E300-E3E3',
   'U+E5FA-E6B5',
   'U+E700-E7C5',
-  'U+EA60-EC1E',
-  'U+ED00-EFC1',
   'U+F000-F2E0',
-  'U+F300-F372',
-  'U+F400-F532',
-  'U+F0001-F1AF0',
+  'U+F400-F533',
 ].join(', ')
 
 const TERMINAL_FONT_STACK = `ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", "Cascadia Code", Consolas, ${BUNDLED_NERD_FONT}, monospace`
@@ -90,15 +83,18 @@ function ensureNerdFontLoaded(): Promise<boolean> {
   }
   nerdFontLoadPromise = (async () => {
     try {
-      const binary = atob(NERD_FONT_WOFF2_BASE64)
-      const bytes = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-      const face = new FontFace(BUNDLED_NERD_FONT_NAME, bytes.buffer, {
-        style: 'normal',
-        weight: '400',
-        display: 'swap',
-        unicodeRange: NERD_FONT_UNICODE_RANGE,
-      })
+      // Pass a data URL directly so Chromium decodes the woff2 bytes off the
+      // JS main thread instead of running a 230k-iteration JS `atob` loop.
+      const face = new FontFace(
+        BUNDLED_NERD_FONT_NAME,
+        `url(data:font/woff2;base64,${NERD_FONT_WOFF2_BASE64})`,
+        {
+          style: 'normal',
+          weight: '400',
+          display: 'swap',
+          unicodeRange: NERD_FONT_UNICODE_RANGE,
+        },
+      )
       const loaded = await face.load()
       document.fonts.add(loaded)
       return true
@@ -303,7 +299,7 @@ function terminalFontFamily(list: string): string {
   return list === '' ? TERMINAL_FONT_STACK : `${list}, ${TERMINAL_FONT_STACK}`
 }
 
-function TerminalScreen({
+const TerminalScreen = memo(function TerminalScreen({
   info,
   environment,
   writable,
@@ -330,7 +326,9 @@ function TerminalScreen({
   useLayoutEffect(() => {
     const node = element.current!
     const xterm = new Terminal({
-      cursorBlink: true,
+      cursorBlink: current.current.visible && current.current.writable,
+      allowTransparency: false,
+      smoothScrollDuration: 0,
       fontSize: current.current.fontSize,
       fontFamily: current.current.fontFamily,
       scrollback: current.current.environment?.scrollback ?? 0,
@@ -338,24 +336,6 @@ function TerminalScreen({
     const addon = new FitAddon()
     xterm.loadAddon(addon)
     xterm.open(node)
-
-    let webglAddon: WebglAddon | undefined
-    try {
-      const webgl = new WebglAddon()
-      webgl.onContextLoss(() => {
-        if (webglAddon === webgl) webglAddon = undefined
-        try {
-          webgl.dispose()
-        } catch {
-          // Ignore teardown errors after GPU context loss.
-        }
-      })
-      xterm.loadAddon(webgl)
-      webglAddon = webgl
-    } catch {
-      // Fall back to xterm's default DOM renderer when WebGL2 is unavailable.
-    }
-
     installClipboardPolicy(xterm)
     const palette = new TerminalTheme(xterm)
     colors.current = palette
@@ -423,7 +403,6 @@ function TerminalScreen({
     let disposed = false
     void ensureNerdFontLoaded().then((loaded) => {
       if (loaded && !disposed) {
-        xterm.clearTextureAtlas?.()
         xterm.refresh(0, Math.max(0, xterm.rows - 1))
       }
     })
@@ -438,14 +417,6 @@ function TerminalScreen({
       }
       input.dispose()
       palette.dispose()
-      if (webglAddon !== undefined) {
-        try {
-          webglAddon.dispose()
-        } catch {
-          // Ignore WebGL addon dispose errors during unmount.
-        }
-        webglAddon = undefined
-      }
       xterm.dispose()
       terminal.current = undefined
       fit.current = undefined
@@ -475,6 +446,7 @@ function TerminalScreen({
     const xterm = terminal.current
     if (xterm === undefined) return
     xterm.options.disableStdin = !writable
+    xterm.options.cursorBlink = visible && writable
     if (visible && writable && element.current?.clientWidth && element.current.clientHeight) {
       fitScreen(xterm, fit.current!, environment, model)
     } else if (!writable) {
@@ -489,7 +461,7 @@ function TerminalScreen({
   }, [visible, writable])
 
   return <div className="dsh-tn-screen" ref={element} />
-}
+})
 
 class TerminalTheme {
   private defaults: ITheme = {}

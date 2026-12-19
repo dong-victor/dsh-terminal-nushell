@@ -8,12 +8,27 @@
  * 3. Bundled Nerd Font symbol subset for Powerline/Starship prompts.
  * 4. Graceful degradation if another plugin already holds the `terminal` extension slot.
  */
-import type { ReactNode } from 'react'
-import { NushellTerminalBody, prewarmNerdFont } from './body.tsx'
+import { lazy, Suspense, type ComponentType, type ReactNode } from 'react'
 import { NushellTerminalGuide } from './guide.tsx'
 import { PANEL_CSS } from './styles.ts'
-import { XTERM_CSS } from './xterm-css.generated.ts'
+import type { NushellTerminalBodyProps } from './body.tsx'
 import type { ClientContext, TabInfo, TerminalView, TerminalViewState } from './types.ts'
+
+declare const require: {
+  async: (specifier: string) => Promise<{ NushellTerminalBody: ComponentType<NushellTerminalBodyProps> }>
+}
+
+const LoadedTerminalBody = lazy(async () => ({
+  default: (await require.async('./client.terminal.js')).NushellTerminalBody,
+}))
+
+function LazyTerminalBody(props: NushellTerminalBodyProps): ReactNode {
+  return (
+    <Suspense fallback={null}>
+      <LoadedTerminalBody {...props} />
+    </Suspense>
+  )
+}
 
 export const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'webTerminals', 'theme', 'shortcuts']
 
@@ -37,6 +52,7 @@ export function apply(ctx: ClientContext): void {
         id: PLUGIN_ID,
         kind: 'terminal',
         multiple: true,
+        keepMounted: true,
         priority: 'extension',
         title: () => '终端',
         guide: [
@@ -67,7 +83,6 @@ export function apply(ctx: ClientContext): void {
   if (!registered) return
 
   installStyles(ctx)
-  prewarmNerdFont()
 
   const viewOf = (sessionId: string, key: string): TerminalView => {
     const navigation = ctx.sidebarRight.tabDomain
@@ -118,11 +133,10 @@ export function apply(ctx: ClientContext): void {
             key: PLUGIN_ID,
             inject: (sessionId: string) => ({
               view: (key: string) => viewOf(sessionId, key),
-              keyedHooks: { terminal: (key: string) => viewOf(sessionId, key).state },
               hooks: { theme },
             }),
           },
-          NushellTerminalBody,
+          LazyTerminalBody,
         ),
       ),
     'terminal-nushell: body',
@@ -164,7 +178,7 @@ function installStyles(ctx: ClientContext): void {
     const tag = document.createElement('style')
     tag.id = STYLE_ID
     tag.setAttribute('data-plugin', PLUGIN_ID)
-    tag.textContent = `${XTERM_CSS}\n${PANEL_CSS}`
+    tag.textContent = PANEL_CSS
     document.head.appendChild(tag)
     return () => {
       document.getElementById(STYLE_ID)?.remove()

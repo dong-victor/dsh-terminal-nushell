@@ -83,10 +83,13 @@ test('client bundle registers with exact package name and wires guide/body/title
 
   // Execute factory with minimal shims to verify exports and slot registrations.
   const reactShim = {
+    memo: (c) => c,
     useEffect() {},
     useLayoutEffect() {},
     useRef: (v) => ({ current: v }),
     useState: (v) => [v, () => {}],
+    lazy: (loader) => ({ $$loader: loader }),
+    Suspense: Symbol('Suspense'),
   }
   const jsxShim = {
     jsx: (type, props) => ({ type, props }),
@@ -170,6 +173,7 @@ test('client bundle registers with exact package name and wires guide/body/title
 
   assert.equal(registeredTabs.length, 1)
   assert.equal(registeredTabs[0].kind, 'terminal')
+  assert.equal(registeredTabs[0].keepMounted, true)
   assert.equal(registeredTabs[0].priority, 'extension')
   assert.equal(registeredTabs[0].title('x'), '终端')
   assert.equal(registeredTabs[0].guide[0].title(), '终端')
@@ -195,10 +199,13 @@ test('client apply degrades gracefully when another extension already owns termi
   fn({ __ModuleLoader__: { load(entry) { registered = entry } } })
 
   const reactShim = {
+    memo: (c) => c,
     useEffect() {},
     useLayoutEffect() {},
     useRef: (v) => ({ current: v }),
     useState: (v) => [v, () => {}],
+    lazy: (loader) => ({ $$loader: loader }),
+    Suspense: Symbol('Suspense'),
   }
   const jsxShim = {
     jsx: (type, props) => ({ type, props }),
@@ -253,4 +260,74 @@ test('client apply degrades gracefully when another extension already owns termi
     })
   })
   assert.equal(registeredSlots.length, 0)
+})
+
+test('client.terminal.js registers as a lazy chunk and keeps client.js boot bundle lightweight', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  const clientJs = readFileSync(join(ROOT, 'lib', 'client.js'), 'utf8')
+  const chunkJs = readFileSync(join(ROOT, 'lib', 'client.terminal.js'), 'utf8')
+
+  assert.ok(clientJs.length < 40_000, `expected lightweight client.js (<40KB), got ${clientJs.length}B`)
+  assert.ok(clientJs.includes('require.async("./client.terminal.js")'))
+
+  let chunkEntry
+  const fn = new Function('window', chunkJs)
+  fn({ __ModuleLoader__: { load(entry) { chunkEntry = entry } } })
+
+  assert.ok(chunkEntry, 'client.terminal.js must call window.__ModuleLoader__.load')
+  assert.equal(chunkEntry.id, pkg.name)
+  assert.equal(chunkEntry.chunk, 'client.terminal.js')
+
+  const reactShim = {
+    memo: (c) => c,
+    useEffect() {},
+    useLayoutEffect() {},
+    useRef: (v) => ({ current: v }),
+    useState: (v) => [v, () => {}],
+  }
+  const jsxShim = {
+    jsx: (type, props) => ({ type, props }),
+    jsxs: (type, props) => ({ type, props }),
+    Fragment: Symbol('Fragment'),
+  }
+  const chunkExports = chunkEntry.factory((id) => {
+    if (id === 'react') return reactShim
+    if (id === 'react/jsx-runtime') return jsxShim
+    throw new Error(`Unexpected external require in terminal chunk: ${id}`)
+  })
+  assert.equal(typeof chunkExports.NushellTerminalBody, 'function')
+})
+
+test('host plugin caches terminalController.shells() per session and restores on dispose', async () => {
+  let calls = 0
+  const originalShells = async (agent) => {
+    calls += 1
+    return [{ path: `/bin/nu-${agent.id}`, name: 'nu', args: ['-i'] }]
+  }
+  const controller = {
+    config: { shellCandidates: ['cmd'] },
+    shells: originalShells,
+  }
+  const cleanups = []
+  apply({
+    terminalController: controller,
+    effect(body) {
+      const dispose = body()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+    },
+  })
+
+  const agent = { id: 'session-1' }
+  const [first, second] = await Promise.all([controller.shells(agent), controller.shells(agent)])
+  const third = await controller.shells(agent)
+  assert.equal(calls, 1)
+  assert.deepEqual(first, second)
+  assert.deepEqual(second, third)
+
+  const other = await controller.shells({ id: 'session-2' })
+  assert.equal(calls, 2)
+  assert.equal(other[0].path, '/bin/nu-session-2')
+
+  for (const fn of cleanups) fn()
+  assert.equal(controller.shells, originalShells)
 })
