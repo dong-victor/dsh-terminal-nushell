@@ -9,7 +9,7 @@
  * 4. Graceful degradation if another plugin already holds the `terminal` extension slot.
  */
 import type { ReactNode } from 'react'
-import { NushellTerminalBody } from './body.tsx'
+import { NushellTerminalBody, prewarmNerdFont } from './body.tsx'
 import { NushellTerminalGuide } from './guide.tsx'
 import { PANEL_CSS } from './styles.ts'
 import { XTERM_CSS } from './xterm-css.generated.ts'
@@ -67,6 +67,7 @@ export function apply(ctx: ClientContext): void {
   if (!registered) return
 
   installStyles(ctx)
+  prewarmNerdFont()
 
   const viewOf = (sessionId: string, key: string): TerminalView => {
     const navigation = ctx.sidebarRight.tabDomain

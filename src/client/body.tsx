@@ -6,9 +6,10 @@
  * subscription for output frames so high-frequency ConPTY/Reedline paste
  * chunks never trigger per-chunk React re-renders or serial RAF stalls.
  */
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { WebglAddon } from '@xterm/addon-webgl'
 import { installClipboardPolicy } from './clipboard.ts'
 import { NERD_FONT_WOFF2_BASE64 } from './nerd-font.generated.ts'
 import type {
@@ -23,23 +24,28 @@ import type {
 const BUNDLED_NERD_FONT_NAME = 'DSH Pure Nerd Font'
 const BUNDLED_NERD_FONT = `"${BUNDLED_NERD_FONT_NAME}"`
 
-const NERD_FONT_FALLBACKS = [
-  '"JetBrainsMono Nerd Font"',
-  '"JetBrainsMono NF"',
-  '"CaskaydiaCove Nerd Font"',
-  '"CaskaydiaCove NF"',
-  '"FiraCode Nerd Font"',
-  '"FiraCode NF"',
-  '"MesloLGS NF"',
-  '"MesloLGS Nerd Font"',
-  '"Hack Nerd Font"',
-  '"Maple Mono NF CN"',
-  '"Maple Mono NF"',
-  '"Symbols Nerd Font Mono"',
-  BUNDLED_NERD_FONT,
+/**
+ * Exact Unicode ranges included in `assets/nerd-symbols-subset.woff2`.
+ * Constraining `unicodeRange` ensures ASCII/CJK glyphs never touch the symbol
+ * face while Powerline/Starship PUA icons hit it in one step without probing
+ * dozens of missing system fonts on every redraw.
+ */
+const NERD_FONT_UNICODE_RANGE = [
+  'U+E000-E00A',
+  'U+E0A0-E0D4',
+  'U+E200-E2A9',
+  'U+E300-E3E3',
+  'U+E5FA-E6B5',
+  'U+E700-E7C5',
+  'U+EA60-EC1E',
+  'U+ED00-EFC1',
+  'U+F000-F2E0',
+  'U+F300-F372',
+  'U+F400-F532',
+  'U+F0001-F1AF0',
 ].join(', ')
 
-const TERMINAL_FONT_STACK = `ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", "Cascadia Code", Consolas, ${NERD_FONT_FALLBACKS}, monospace`
+const TERMINAL_FONT_STACK = `ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", "Cascadia Code", Consolas, ${BUNDLED_NERD_FONT}, monospace`
 const TYPED_INPUT_WINDOW_MS = 250
 /** Above this single-chunk size, wait for xterm's write callback to apply backpressure. */
 const BACKPRESSURE_CHUNK_BYTES = 32 * 1024
@@ -91,6 +97,7 @@ function ensureNerdFontLoaded(): Promise<boolean> {
         style: 'normal',
         weight: '400',
         display: 'swap',
+        unicodeRange: NERD_FONT_UNICODE_RANGE,
       })
       const loaded = await face.load()
       document.fonts.add(loaded)
@@ -102,9 +109,74 @@ function ensureNerdFontLoaded(): Promise<boolean> {
   return nerdFontLoadPromise
 }
 
+/** Decode and register the bundled Nerd Font symbol subset during idle time. */
+export function prewarmNerdFont(): void {
+  if (nerdFontLoadPromise !== undefined) return
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(() => {
+      void ensureNerdFontLoaded()
+    })
+  } else if (typeof setTimeout === 'function') {
+    setTimeout(() => {
+      void ensureNerdFontLoaded()
+    }, 0)
+  }
+}
+
+interface TerminalUiState {
+  readonly phase: TerminalViewState['phase'] | undefined
+  readonly issue: string | undefined
+  readonly error: string | undefined
+  readonly writable: boolean
+  readonly info: TerminalInfo | undefined
+  readonly environment: TerminalEnvironment | undefined
+}
+
+function projectUiState(snapshot: TerminalViewState | undefined): TerminalUiState {
+  return {
+    phase: snapshot?.phase,
+    issue: snapshot?.issue,
+    error: snapshot?.error,
+    writable: snapshot?.writable ?? false,
+    info: snapshot?.info,
+    environment: snapshot?.environment,
+  }
+}
+
+function sameUiState(a: TerminalUiState, b: TerminalUiState): boolean {
+  return (
+    a.phase === b.phase &&
+    a.issue === b.issue &&
+    a.error === b.error &&
+    a.writable === b.writable &&
+    a.info === b.info &&
+    a.environment === b.environment
+  )
+}
+
+/**
+ * Subscribe directly to `model.state` and ignore output-only `render` patches
+ * so keystrokes, arrow-key history scrolling, and pastes cause zero React
+ * re-renders regardless of host hook selector behavior.
+ */
+function useTerminalUiState(model: TerminalView): TerminalUiState {
+  const [ui, setUi] = useState<TerminalUiState>(() => projectUiState(model.state.getSnapshot()))
+
+  useEffect(() => {
+    const sync = (): void => {
+      const next = projectUiState(model.state.getSnapshot())
+      setUi((prev) => (sameUiState(prev, next) ? prev : next))
+    }
+    sync()
+    return model.state.subscribe(sync)
+  }, [model])
+
+  return ui
+}
+
 export interface NushellTerminalBodyProps {
   useTabInfo: () => TabInfo
-  useTerminal: <T = TerminalViewState>(key: string, selector?: (state: TerminalViewState) => T) => T
+  useTerminal?: <T = TerminalViewState>(key: string, selector?: (state: TerminalViewState) => T) => T
   useTheme?: <T = ThemeSnapshot>(selector?: (theme: ThemeSnapshot) => T) => T
   view: (key: string) => TerminalView
 }
@@ -116,22 +188,13 @@ const DEFAULT_THEME: ThemeSnapshot = {
 
 export function NushellTerminalBody({
   useTabInfo,
-  useTerminal,
   useTheme,
   view,
 }: NushellTerminalBodyProps): ReactNode {
   const { tab } = useTabInfo()
   const theme = useTheme ? useTheme((value) => value) : DEFAULT_THEME
   const model = view(tab.id)
-
-  // Subscribe only to stable/primitive fields so high-frequency `render` output
-  // frames do not trigger React re-renders.
-  const phase = useTerminal<TerminalViewState['phase'] | undefined>(tab.id, (s) => s?.phase)
-  const issue = useTerminal<string | undefined>(tab.id, (s) => s?.issue)
-  const stateError = useTerminal<string | undefined>(tab.id, (s) => s?.error)
-  const writable = useTerminal<boolean>(tab.id, (s) => s?.writable ?? false)
-  const info = useTerminal<TerminalInfo | undefined>(tab.id, (s) => s?.info)
-  const environment = useTerminal<TerminalEnvironment | undefined>(tab.id, (s) => s?.environment)
+  const { phase, issue, error: stateError, writable, info, environment } = useTerminalUiState(model)
 
   useEffect(() => model.mount(), [model])
 
@@ -267,7 +330,6 @@ function TerminalScreen({
   useLayoutEffect(() => {
     const node = element.current!
     const xterm = new Terminal({
-      minimumContrastRatio: 4.5,
       cursorBlink: true,
       fontSize: current.current.fontSize,
       fontFamily: current.current.fontFamily,
@@ -276,6 +338,24 @@ function TerminalScreen({
     const addon = new FitAddon()
     xterm.loadAddon(addon)
     xterm.open(node)
+
+    let webglAddon: WebglAddon | undefined
+    try {
+      const webgl = new WebglAddon()
+      webgl.onContextLoss(() => {
+        if (webglAddon === webgl) webglAddon = undefined
+        try {
+          webgl.dispose()
+        } catch {
+          // Ignore teardown errors after GPU context loss.
+        }
+      })
+      xterm.loadAddon(webgl)
+      webglAddon = webgl
+    } catch {
+      // Fall back to xterm's default DOM renderer when WebGL2 is unavailable.
+    }
+
     installClipboardPolicy(xterm)
     const palette = new TerminalTheme(xterm)
     colors.current = palette
@@ -342,7 +422,10 @@ function TerminalScreen({
 
     let disposed = false
     void ensureNerdFontLoaded().then((loaded) => {
-      if (loaded && !disposed) xterm.refresh(0, Math.max(0, xterm.rows - 1))
+      if (loaded && !disposed) {
+        xterm.clearTextureAtlas?.()
+        xterm.refresh(0, Math.max(0, xterm.rows - 1))
+      }
     })
 
     return () => {
@@ -355,6 +438,14 @@ function TerminalScreen({
       }
       input.dispose()
       palette.dispose()
+      if (webglAddon !== undefined) {
+        try {
+          webglAddon.dispose()
+        } catch {
+          // Ignore WebGL addon dispose errors during unmount.
+        }
+        webglAddon = undefined
+      }
       xterm.dispose()
       terminal.current = undefined
       fit.current = undefined
